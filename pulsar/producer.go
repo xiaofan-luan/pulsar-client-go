@@ -68,6 +68,12 @@ const (
 
 	// ProducerAccessModeWaitForExclusive is pending until producer can acquire exclusive access.
 	ProducerAccessModeWaitForExclusive
+
+	// ProducerAccessModeExclusiveWithFencing evicts existing producers on initial creation.
+	// It requires a direct connection reporting Pulsar 2.11.0 or later. Older or unknown
+	// broker versions and proxy connections use Exclusive instead. Reconnects also use
+	// Exclusive with the existing topic epoch, so they cannot evict a newer producer.
+	ProducerAccessModeExclusiveWithFencing
 )
 
 // TopicMetadata represents a topic metadata.
@@ -208,6 +214,7 @@ type ProducerOptions struct {
 	// Options:
 	// - ProducerAccessModeShared
 	// - ProducerAccessModeExclusive
+	// - ProducerAccessModeExclusiveWithFencing
 	ProducerAccessMode
 
 	// initialSubscriptionName Name of the initial subscription name of the dead letter topic.

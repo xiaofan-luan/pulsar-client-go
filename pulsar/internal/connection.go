@@ -86,6 +86,7 @@ type Connection interface {
 	DeleteConsumeHandler(id uint64)
 	ID() string
 	GetMaxMessageSize() int32
+	GetServerVersion() string
 	Close()
 	WaitForClose() <-chan struct{}
 	IsProxied() bool
@@ -172,6 +173,7 @@ type connection struct {
 	auth       auth.Provider
 
 	maxMessageSize int32
+	serverVersion  string // Set by the handshake before readyCh is closed.
 	metrics        *Metrics
 
 	keepAliveInterval time.Duration
@@ -334,6 +336,7 @@ func (c *connection) doHandshake() bool {
 			cmd.Error.GetMessage())
 		return false
 	}
+	c.serverVersion = cmd.Connected.GetServerVersion()
 	if cmd.Connected.MaxMessageSize != nil && *cmd.Connected.MaxMessageSize > 0 {
 		c.log.Debug("Got MaxMessageSize from handshake response:", *cmd.Connected.MaxMessageSize)
 		c.maxMessageSize = *cmd.Connected.MaxMessageSize
@@ -1199,4 +1202,8 @@ func (c *connection) ID() string {
 
 func (c *connection) GetMaxMessageSize() int32 {
 	return c.maxMessageSize
+}
+
+func (c *connection) GetServerVersion() string {
+	return c.serverVersion
 }

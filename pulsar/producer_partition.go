@@ -40,6 +40,7 @@ import (
 	"github.com/apache/pulsar-client-go/pulsar/log"
 
 	uAtomic "go.uber.org/atomic"
+	"golang.org/x/mod/semver"
 )
 
 type producerState int32
@@ -301,7 +302,6 @@ func (p *partitionProducer) grabCnx(assignedBrokerURL string) error {
 		Schema:                   pbSchema,
 		Epoch:                    proto.Uint64(atomic.LoadUint64(&p.epoch)),
 		UserProvidedProducerName: proto.Bool(p.userProvidedProducerName),
-		ProducerAccessMode:       toProtoProducerAccessMode(p.options.ProducerAccessMode).Enum(),
 		InitialSubscriptionName:  proto.String(p.options.initialSubscriptionName),
 	}
 
@@ -322,6 +322,15 @@ func (p *partitionProducer) grabCnx(assignedBrokerURL string) error {
 	if err != nil {
 		p.log.Error("Failed to get connection")
 		return err
+	}
+	accessMode := p.producerAccessModeForConnection(cnx)
+	cmdProducer.ProducerAccessMode = toProtoProducerAccessMode(accessMode).Enum()
+	if p.options.ProducerAccessMode == ProducerAccessModeExclusiveWithFencing &&
+		accessMode == ProducerAccessModeExclusive && p.topicEpoch == nil {
+		p.log.WithFields(log.Fields{
+			"server_version": cnx.GetServerVersion(),
+			"proxied":        cnx.IsProxied(),
+		}).Warn("Broker fencing unavailable on this connection, using Exclusive producer access")
 	}
 
 	p._setConn(cnx)
@@ -1820,6 +1829,32 @@ func (c *chunkRecorder) setLastChunkID(msgID *messageID) {
 	c.chunkedMsgID.messageID = msgID
 }
 
+func (p *partitionProducer) producerAccessModeForConnection(cnx internal.Connection) ProducerAccessMode {
+	mode := p.options.ProducerAccessMode
+	if mode != ProducerAccessModeExclusiveWithFencing {
+		return mode
+	}
+	// Only the initial creation may evict an owner. A reconnect must present its
+	// original epoch without evicting the producer that may have superseded it.
+	if p.topicEpoch != nil || cnx.IsProxied() {
+		return ProducerAccessModeExclusive
+	}
+	// Proxies can advertise their own version. Unknown versions must not send an
+	// enum an old broker could silently interpret as Shared.
+	const prefix = "Pulsar Server"
+	serverVersion := cnx.GetServerVersion()
+	if !strings.HasPrefix(serverVersion, prefix) {
+		return ProducerAccessModeExclusive
+	}
+	version := "v" + strings.TrimPrefix(serverVersion, prefix)
+	if !semver.IsValid(version) ||
+		strings.TrimSuffix(version, semver.Build(version)) != semver.Canonical(version) ||
+		semver.Compare(version, "v2.11.0") < 0 {
+		return ProducerAccessModeExclusive
+	}
+	return ProducerAccessModeExclusiveWithFencing
+}
+
 func toProtoProducerAccessMode(accessMode ProducerAccessMode) pb.ProducerAccessMode {
 	switch accessMode {
 	case ProducerAccessModeShared:
@@ -1828,6 +1863,8 @@ func toProtoProducerAccessMode(accessMode ProducerAccessMode) pb.ProducerAccessM
 		return pb.ProducerAccessMode_Exclusive
 	case ProducerAccessModeWaitForExclusive:
 		return pb.ProducerAccessMode_WaitForExclusive
+	case ProducerAccessModeExclusiveWithFencing:
+		return pb.ProducerAccessMode_ExclusiveWithFencing
 	}
 
 	return pb.ProducerAccessMode_Shared

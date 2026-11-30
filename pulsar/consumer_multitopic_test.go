@@ -357,6 +357,10 @@ func (dummyConnection) GetMaxMessageSize() int32 {
 	return 5 * 1024 * 1024 // 5MB
 }
 
+func (dummyConnection) GetServerVersion() string {
+	return ""
+}
+
 func (dummyConnection) Close() {
 }
 
