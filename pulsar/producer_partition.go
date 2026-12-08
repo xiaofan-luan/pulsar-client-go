@@ -354,6 +354,13 @@ func (p *partitionProducer) grabCnx(assignedBrokerURL string) error {
 		return err
 	}
 
+	if p.isClosingOrClosed() {
+		// Close ran while the PRODUCER request was in flight. Do not resend pending messages on a
+		// closed producer, and remove the registration that the broker has just created.
+		p.closeProducerRegistration(cnx)
+		return ErrProducerClosed
+	}
+
 	p.producerName = res.Response.ProducerSuccess.GetProducerName()
 	nextTopicEpoch := res.Response.ProducerSuccess.GetTopicEpoch()
 	p.topicEpoch = &nextTopicEpoch
@@ -413,9 +420,29 @@ func (p *partitionProducer) grabCnx(assignedBrokerURL string) error {
 	})
 
 	if !p.casProducerState(producerConnecting, producerReady) && p.isClosingOrClosed() {
+		p.closeProducerRegistration(cnx)
 		return ErrProducerClosed
 	}
 	return nil
+}
+
+// closeProducerRegistration closes the producer that grabCnx registered on cnx after the producer was closed.
+// doClose may have sent its CLOSE_PRODUCER on the previous connection, before cnx was set, so without this
+// the broker keeps the registration on cnx for as long as cnx is open. For an exclusive producer, that
+// rejects every other producer of the topic. A duplicate CLOSE_PRODUCER for the same producer id is harmless.
+func (p *partitionProducer) closeProducerRegistration(cnx internal.Connection) {
+	cnx.UnregisterListener(p.producerID)
+	id := p.client.rpcClient.NewRequestID()
+	_, err := p.client.rpcClient.RequestOnCnx(cnx, id, pb.BaseCommand_CLOSE_PRODUCER,
+		&pb.CommandCloseProducer{
+			ProducerId: &p.producerID,
+			RequestId:  &id,
+		})
+	if err != nil {
+		p.log.WithError(err).Warn("Failed to close the producer registered after the producer was closed")
+		return
+	}
+	p.log.Info("Closed the producer registered after the producer was closed")
 }
 
 type connectionClosed struct {
